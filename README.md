@@ -1,30 +1,49 @@
 # Hamma Trees: team ORB final submission
 
-The final Kaggle submission is `submission/submission.csv`. It was produced by the bundle
+The selected final Kaggle submission is `submission/submission.csv`. Its description holds the SHA-256 of the code + weights bundle that produced it:
 
 ```
-bundle.zip   SHA-256  ac179d5e25247aab32a57b63a0c06db4a9dbb8c10573b196de21bd6acfda9ef6
+bundle_A_288_384.zip   SHA-256  643a6c741fc9920c2ea340a7cf1c7eed255716a086ccc2273bca1dc752a5c46f
 ```
 
 | | |
 |---|---|
-| Public leaderboard (classification F1, ~14% of known photos) | 0.660 |
+| Public leaderboard (classification F1, ~14% of known photos) | **0.70739** |
 | Model loaded by `predict.sh` | 4,686,423 parameters (limit 5,000,000) |
-| `train.sh` on a Kaggle Tesla T4 | 11.5 min, 1.58 GB peak GPU memory (limit 25 min / 6 GB) |
-| `predict.sh` on a Kaggle Tesla T4 | 1.2 min for 2,048 photos (limit 20 min) |
+| `train.sh` on a Kaggle Tesla T4 | 18.0 min, 1.62 GB peak GPU memory (limit 25 min) |
+| `predict.sh` on a Kaggle Tesla T4 | 1.9 min for 2,048 photos (limit 20 min) |
 | Reproducibility | shuffled ids and half of the ids give identical rows (checked: 1.0000) |
+
+All of these numbers are printed in the outputs of `notebooks/final_notebook.ipynb`, the Kaggle notebook that produced the submission.
+
+## 0. Important: the original bundle ZIP
+
+The ZIP with SHA-256 `643a6c74…c46f` was created inside the Kaggle session that ran `notebooks/final_notebook.ipynb`. It could not be downloaded: the session ended before the download, and Kaggle deleted its working directory, so the file is gone. We cannot rebuild a file with the same SHA-256, for two reasons:
+- GPU training is not bit-exact.
+- A ZIP stores file timestamps.
+
+What we can provide, and how each item can be checked:
+
+| Item | Status | Where |
+|---|---|---|
+| Exact code of the bundle | **exact**: the notebook builds it from commit `744bfd5` of this repo + `reconstruction/patch_v6.py`. The patch is byte-identical to the cell in the notebook. | `bundle/` |
+| Exact configuration and decision rules | **exact** | `bundle/config.json` |
+| Pretrained files | **exact**: pinned revisions + SHA-256 (also printed in the notebook output) | `bundle/base/SOURCE.txt`, `tools/fetch_base.py` |
+| Proof of the original SHA-256 and the run | notebook saved with all its outputs (training log, timings, reproducibility checks, SHA-256 of each variant) | `notebooks/final_notebook.ipynb` |
+| Submitted predictions | **exact** (the file that was submitted) | `submission/submission.csv` |
+| Trained weights | **retrained** with the same code, seed and data by `notebooks/final_rerun.ipynb` (variant A only). This bundle has a **new** SHA-256, given in `RERUN_SHA256.txt` on the Drive. | Drive: `bundle_rerun_A_288_384.zip` |
+
+The organisers retrain the bundle anyway, with a tolerance of about 0.06. The rerun bundle is the same recipe, so it should fall well within that tolerance.
 
 ## 1. What is where
 
 | Item asked for | Location |
 |---|---|
-| Original code + weights ZIP (the SHA-256 above) | Drive: `bundle.zip` (unchanged file) |
-| Trained model and exact weights | inside `bundle.zip` → `weights/model.safetensors`, `weights/feature_bank.safetensors`; also unpacked in Drive `weights/` |
+| Trained model and weights | Drive: `bundle_rerun_A_288_384.zip` → `weights/model.safetensors`, `weights/feature_bank.safetensors` (see section 0) |
 | Training code | `bundle/train.sh`, `bundle/src/hamma/train.py`, `frames.py`, `common.py` |
 | Inference code (loads the weights, writes the submission) | `bundle/predict.sh`, `bundle/src/hamma/predict.py`, `common.py` |
+| Code + weights ZIP with the SHA-256 of the submission description | lost (see section 0); its SHA-256 is printed in `notebooks/final_notebook.ipynb` |
 | Final submission file | `submission/submission.csv` |
-
-The code in `bundle/` here is byte-identical to the code inside `bundle.zip`.
 
 ```
 bundle/
@@ -32,25 +51,30 @@ bundle/
   predict.sh             # inference entry point (env: DATA_DIR, TEST_CSV, WEIGHTS_DIR, OUT_CSV)
   config.json            # every hyper-parameter + the decision rules for label / unknown_score / similar
   base/SOURCE.txt        # pretrained files: Hugging Face repo, revision, URL, SHA-256
-  base/*.safetensors     # (in bundle.zip only) the pretrained files exactly as downloaded
-  weights/*.safetensors  # (in bundle.zip only) trained model + feature bank
   src/hamma/
     frames.py            # video -> frame extraction with PyAV
-    common.py            # network, transforms, feature bank, decision components
-    train.py             # training, distillation, feature bank, saving
+    common.py            # network, multi-scale transforms, feature bank, decision components
+    train.py             # LP warm-up, fine-tuning with distillation, feature bank, saving
     predict.py           # inference, one photo at a time
-    cv.py                # open-set cross-validation (development only, not called by train.sh/predict.sh)
-tools/fetch_base.py      # re-downloads base/ at the pinned revisions (only if base/ is missing)
+    rebank.py            # notebook only: rebuilds the bank of trained weights at other test scales
+    cv.py                # open-set cross-validation (development only; not run for this submission)
+reconstruction/patch_v6.py   # the patch the notebook applies to commit 744bfd5 (gives bundle/)
+notebooks/final_notebook.ipynb  # the Kaggle notebook that produced the submission, with outputs
+notebooks/final_rerun.ipynb     # the same notebook, variant A only, used for the rerun bundle
+tools/fetch_base.py      # downloads base/*.safetensors at the pinned revisions and checks SHA-256
 docs/                    # challenge notes and the full experiment log
 submission/submission.csv
 ```
 
 ## 2. Commands
 
-Environment: Python 3.12 or 3.13, torch 2.11, torchvision 0.26, timm 1.0, safetensors, numpy, pandas, Pillow, scikit-learn, PyAV (`pip install av`). An NVIDIA GPU is expected (a CPU works for prediction, slowly). No network access is needed: every pretrained file is in `base/`.
+**Environment:**
+- Python 3.12 or 3.13, torch 2.11, torchvision 0.26, timm 1.0, safetensors, numpy, pandas, Pillow, scikit-learn, PyAV (`pip install av`).
+- An NVIDIA GPU is expected. A CPU works for prediction, but slowly.
 
 ```bash
-unzip bundle.zip -d bundle && cd bundle
+cd bundle
+python ../tools/fetch_base.py .          # once: base/*.safetensors (already inside the Drive zip)
 
 # training: writes weights/model.safetensors + weights/feature_bank.safetensors
 DATA_DIR=/path/to/kaggle_dataset OUT_DIR=$PWD/weights SEED=0 bash train.sh
@@ -60,58 +84,76 @@ DATA_DIR=/path/to/kaggle_dataset/test TEST_CSV=/path/to/kaggle_dataset/test.csv 
 WEIGHTS_DIR=$PWD/weights OUT_CSV=$PWD/submission.csv bash predict.sh
 ```
 
-- `DATA_DIR` for training is the competition folder (`train_videos/`, `train_videos.csv`).
-- `DATA_DIR` for inference is the folder of test jpgs, or its parent.
-- Running `predict.sh` with the shipped `weights/` on an NVIDIA GPU reproduces `submission/submission.csv`.
-- If `base/*.safetensors` is missing (the git branch has only `SOURCE.txt`), run `python tools/fetch_base.py bundle` once. It downloads the exact revisions and checks their SHA-256.
+With the Drive bundle there is nothing to fetch: `unzip bundle_rerun_A_288_384.zip -d bundle && cd bundle`, then run the same two commands.
+
+To rebuild `bundle/` from scratch, exactly as the notebook does:
+
+```bash
+git clone https://github.com/MarwaOB/hamma-trees.git && cd hamma-trees && git checkout 744bfd5
+python /path/to/reconstruction/patch_v6.py bundle   # "v6 patch applied: 19 edits + rebank.py + config"
+```
+
+On Kaggle, `notebooks/final_notebook.ipynb` runs everything end to end: code, pretrained files, train, predict, the checks and the ZIP + SHA-256. Use a T4 GPU with Internet on.
 
 ## 3. Approach
 
+**Problem:**
+- The training data is 57 videos of 10 tree species, filmed around trunks and up into distant canopies.
+- The test data is phone photos, mostly close-ups of leaves and bark.
+- The main difficulty is this gap between video frames and photos.
+
 **Data**
-- 57 training videos, 10 species.
-- Most videos are stored landscape, but the phone was held upright, so the content is rotated 90° in an inconsistent direction. Each frame is turned to portrait, and training adds a random 180° rotation, so the direction no longer matters.
-- Every 4th frame is kept: 9,887 frames, cached as JPEG at 384 px (short side). Frames are decoded with PyAV only.
+- Each frame is turned to portrait. Training adds a random 180° rotation, because the videos are rotated in an inconsistent direction.
+- Every 4th frame is kept and cached as JPEG at 768 px (short side). The large cache keeps leaf detail for close-up crops.
 
 **Model (≤ 5M parameters at inference)**
-- Student: `tf_efficientnet_b0.ns_jft_in1k` (timm, Noisy-Student JFT pretraining), plus a 10-class linear head initialised to zero.
-- The stem and the first 5 blocks are frozen: they keep the pretrained BN statistics and generic features.
-- Distillation head `Linear(1280,256)-GELU-Linear(256,1152)`: it learns to predict the L2-normalised embeddings of two frozen teachers, DINOv2-S (384-d) and SigLIP-B/16 (768-d), with a cosine loss (weight 1.0).
+- Student: `tf_efficientnet_b0.ns_jft_in1k` (timm, Noisy-Student JFT pretraining) with a 10-class linear head.
+- The stem and the first 5 blocks are frozen; they keep their pretrained BN statistics.
+- Distillation head `Linear(1280,256)-GELU-Linear(256,1152)`:
+  - It learns to predict the L2-normalised embeddings of two frozen teachers, DINOv2-S and SigLIP-B/16, with a cosine loss. This gives a teacher-like feature space `t`.
   - The teachers are used **only inside `train.sh`**. `predict.sh` never loads them.
-  - The distillation head is part of the 4.69M parameters and gives a "teacher-like" feature space `t`.
 
 **Training** (`config.json`)
-- 6 epochs × 6,000 samples, batch 48, AdamW (lr 6e-4, head ×5, weight decay 0.02), warm-up + cosine, label smoothing 0.1, AMP.
-- Class- and video-balanced sampling: every species, and every video within a species, weighs the same.
-- Augmentations: random 180°, portrait RandomResizedCrop 320×240 (scale 0.15–1), flip, colour jitter, grayscale, blur, JPEG re-compression (q 35–95), random erasing. These narrow the gap between video frames and photos.
+1. **LP warm-up (LP-FT):** 1 epoch (125 steps) trains only the heads on frozen features, with lr 2e-3, so fine-tuning starts from a fitted head and distorts the pretrained features less.
+2. **Fine-tuning:**
+   - 6 epochs × 6,000 samples, batch 48, AdamW (lr 3e-4, head ×5, weight decay 0.02), warm-up + cosine, label smoothing 0.1, AMP.
+   - Sampling is class- and video-balanced.
+3. **Augmentations:**
+   - Half the crops are photo-like close-ups covering 2–15% of the frame. The other half are portrait RandomResizedCrop 320×240 (scale 0.15–1).
+   - Plus flip, colour jitter, grayscale, blur, JPEG re-compression and random erasing.
+4. A time guard stops training before 19 minutes, so `train.sh` always ends within the 25-minute limit.
 
 **Feature bank** (`weights/feature_bank.safetensors`; a `*bank*` file does not count toward the parameter limit)
-- L2-normalised embeddings of all 9,887 training frames in 4 spaces:
-  - `f`: penultimate, 1280-d
-  - `m`: last block, 320-d
-  - `e`: frozen block 4, 112-d
-  - `t`: teacher-like, 1152-d
+- **Class-balanced:** 300 frames per class, spread evenly over each class's videos, so no class gets more bank entries than another.
+- **Photo domain:** each bank frame also adds 2 photo-like close-ups (3:4 crop covering 3–15%, re-JPEG'd, fixed seeds). The test photos are close-ups, so the bank holds the same kind of image.
+- Embedded in 4 spaces (`f` penultimate, `m` last block, `e` frozen block 4, `t` teacher-like), with the same multi-scale TTA as the test photos.
 - Class prototypes are recomputed at load time on the CPU in float64, which makes them bit-exact.
 
 **Inference** (each photo alone)
-- EXIF orientation, short side resized to 288 (aspect kept, no crop), test-time augmentation = original + horizontal flip, fp32, deterministic cuDNN/cuBLAS.
+- EXIF orientation is applied. Each photo is embedded at short sides **288 and 384** (multi-scale TTA), with a horizontal flip at each scale, and the results are averaged. Runs in fp32 with deterministic cuDNN/cuBLAS.
 - The three outputs come from the logits and the bank:
-  - `label` = argmax of the softmax probabilities.
-  - `unknown_score` = (1 − cosine to the nearest training frame in `f`) + (1 − cosine to the nearest class prototype in `e`).
-  - `similar` = top 3 classes of z-score(prototype cosine in `m`) + z-score(prototype cosine in `t`).
 
-  The `t` space mimics the large models that defined the official look-alikes.
+| Output | How it is computed |
+|---|---|
+| `label` | argmax of softmax probability + best cosine match to the bank in `f` |
+| `unknown_score` | low max-softmax confidence + distance to the nearest bank entry in `m` |
+| `similar` | top-3 classes of z-score(prototype cosine in `m`) + z-score(prototype cosine in `t`); `t` mimics the large models that define the official look-alikes |
 
-**How the decision rules were chosen: open-set cross-validation** (`cv.py`)
-- 5 splits. Each split holds out 2 species as "unseen" plus one video fold of the known species, and retrains the full recipe.
-- Attribution look-alikes for the held-out species are computed the way the organisers describe: class-centroid similarity in 3 strong models (DINOv2-B, CLIP-B/16, ConvNeXt-B).
-- A grid search over the combinations of components picks the rules above by the official formula.
-- CV estimate (on video frames): F1 0.861, AUROC 0.966, attribution 0.674 → final 0.751.
+**How the decision rules were chosen:** open-set cross-validation (`cv.py`).
+- Each of 5 splits holds out 2 species as "unseen" plus one video fold, and scores frames and photo-like close-ups by the official formula.
+- The rules above were chosen this way in an earlier run (v4); see `docs/EXPERIMENTS.md`.
+- The final notebook ran with `RUN_CV = False`, so it kept these rules.
 
 ## 4. Notes for reproduction
 
-- **Determinism:** fixed seeds. At inference, one photo at a time, fp32, deterministic cuDNN/cuBLAS, and prototypes computed in float64 on the CPU. `predict.sh` gives the same CSV for shuffled ids and for any subset of ids.
-- **Retraining:** a retrain on a different GPU gives slightly different weights (AMP and cuDNN training kernels are not bit-deterministic). Our CV spread across splits suggests the score stays well within the 0.06 tolerance.
-- **Time guard:** `train.sh` stops early if 21 minutes would be exceeded, so it always finishes within the 25-minute limit. On a T4 it does not trigger (11.5 min).
+- **Determinism:**
+  - Seed 0. At inference: one photo at a time, fp32, deterministic cuDNN/cuBLAS (`CUBLAS_WORKSPACE_CONFIG=:4096:8` in `predict.sh`), and prototypes in float64 on the CPU.
+  - For fixed weights, `predict.sh` gives the same CSV for shuffled ids and for any subset of ids.
+  - Retraining gives slightly different weights, because AMP and cuDNN training kernels are not bit-deterministic. That is why the rerun bundle has a different SHA-256.
+- **Variants in the notebook:**
+  - The notebook trained once, then rebuilt the bank at other test scales with `rebank.py`. Only the scales differ, never the weights.
+  - The submitted variant is **A** (scales 288 + 384, the `config.json` default).
+  - The others, B (288) and C (192 + 256), were not submitted as final.
 - **No test data was used for training.** No external images, no hand labels; each photo is predicted on its own.
-- **Teachers:** DINOv2-S and SigLIP-B/16 are public timm checkpoints (revisions in `base/SOURCE.txt`). They are used only as frozen targets during training.
-- **Later experiments:** v4 (close-up crops, public 0.696) and v5/v6 are documented in `docs/EXPERIMENTS.md`. They were **not** the final submission; the selected final submission is this v3 bundle.
+- **Teachers:** DINOv2-S and SigLIP-B/16 are public timm checkpoints (revisions in `base/SOURCE.txt`), used only as frozen training targets.
+- **History:** earlier versions v1 (public 0.648), v3 (0.660) and v4 (0.696) are in `docs/EXPERIMENTS.md`.

@@ -5,4 +5,4 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export PYTHONPATH="$HERE/src${PYTHONPATH:+:$PYTHONPATH}"
 mkdir -p "$OUT_DIR"
 exec "${PYTHON:-python}" -m hamma.train --data "$DATA_DIR" --out "$OUT_DIR" --seed "${SEED:-0}" \
-  --config "$HERE/config.json" --base "$HERE/base"
+  --config "$HERE/config.json" --base "$HERE/base" ${HAMMA_CACHE:+--cache "$HAMMA_CACHE"}

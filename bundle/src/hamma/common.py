@@ -103,6 +103,22 @@ def embed_tta(net, x):
     return logits, feats
 
 
+def scales_of(cfg):
+    """Short sides at which every image is embedded (test-time multi-scale). Old configs: [eval_short]."""
+    return [int(s) for s in (cfg.get("eval_scales") or [cfg["eval_short"]])]
+
+
+@torch.no_grad()
+def embed_multi(net, xs):
+    """xs: list of (B,3,H_i,W_i), one tensor per scale. Flip-TTA at every scale, averaged. One scale == embed_tta."""
+    if len(xs) == 1:
+        return embed_tta(net, xs[0])
+    outs = [embed_tta(net, x) for x in xs]
+    logits = sum(o[0] for o in outs) / len(outs)
+    feats = {k: F.normalize(sum(o[1][k] for o in outs), dim=1) for k in outs[0][1]}
+    return logits, feats
+
+
 # ----------------------------------------------------------------------------- transforms
 class RandomRot180:
     def __init__(self, p=0.5):
@@ -125,11 +141,47 @@ class RandomJPEG:
         return Image.open(buf).convert("RGB")
 
 
+class ZoomCrop:
+    """RandomResizedCrop on a not-yet-decoded JPEG. With probability p_close the crop is a close-up
+    (area fraction in close_scale): test photos are mostly single leaves / bark, the videos are whole trees.
+    JPEG draft mode decodes at 1/2, 1/4, 1/8 size when the crop does not need full resolution (speed)."""
+
+    def __init__(self, size, scale, close_scale=None, p_close=0.0, ratio=(0.55, 1.0)):
+        self.size, self.scale, self.close_scale, self.p_close, self.ratio = size, scale, close_scale, p_close, ratio
+
+    def __call__(self, img):
+        h_out, w_out = self.size
+        scale = self.close_scale if self.close_scale and random.random() < self.p_close else self.scale
+        W, H = img.size
+        i, j, h, w = T.RandomResizedCrop.get_params(torch.empty(1, H, W), list(scale), list(self.ratio))
+        f = min(h / h_out, w / w_out)
+        r = 1
+        while r < 8 and f >= 2 * r:
+            r *= 2
+        if r > 1 and getattr(img, "format", None) == "JPEG":
+            img.draft("RGB", (W // r, H // r))
+        img = img.convert("RGB")
+        sx, sy = img.size[0] / W, img.size[1] / H
+        box = (j * sx, i * sy, (j + w) * sx, (i + h) * sy)
+        return img.resize((w_out, h_out), Image.BICUBIC, box=box)
+
+
+def draft_for_short(img, short):
+    """Decode a JPEG at the smallest 1/2^k size whose short side is still >= short (speed, deterministic)."""
+    if getattr(img, "format", None) == "JPEG":
+        W, H = img.size
+        k = short / min(W, H)
+        if k < 1:
+            img.draft("RGB", (math.ceil(W * k), math.ceil(H * k)))
+    return img
+
+
 def train_transform(cfg, mean, std):
     h, w = cfg["train_hw"]
     return T.Compose([
+        ZoomCrop((h, w), tuple(cfg["crop_scale"]), tuple(cfg.get("closeup_scale", (0.02, 0.15))),
+                 cfg.get("closeup_p", 0.0)),
         RandomRot180(0.5),
-        T.RandomResizedCrop((h, w), scale=tuple(cfg["crop_scale"]), ratio=(0.55, 1.0), antialias=True),
         T.RandomHorizontalFlip(),
         T.RandomApply([T.ColorJitter(0.35, 0.35, 0.3, 0.03)], p=0.8),
         T.RandomGrayscale(0.05),
@@ -151,9 +203,26 @@ def eval_tensor(img: Image.Image, short: int, mean, std):
     return TF.normalize(TF.to_tensor(img), mean, std)
 
 
+def closeup_photo(img, rng, scale=(0.03, 0.15), out_short=600, quality=85):
+    """Photo-like close-up of a cached frame: random 3:4 portrait crop covering `scale` of the frame, resized to
+    600x800 and re-JPEG'd (same recipe as the CV close-ups). Used for bank entries that live in the test-photo domain."""
+    img = img.convert("RGB")
+    W, H = img.size
+    a = rng.uniform(*scale)
+    u, v = rng.uniform(size=2)
+    h = min(H, math.sqrt(a * W * H * 4 / 3))
+    w = min(W, h * 3 / 4)
+    x0, y0 = u * (W - w), v * (H - h)
+    out = img.resize((out_short, round(out_short * 4 / 3)), Image.BICUBIC, box=(x0, y0, x0 + w, y0 + h))
+    buf = io.BytesIO()
+    out.save(buf, format="JPEG", quality=quality)
+    buf.seek(0)
+    return Image.open(buf).convert("RGB")
+
+
 # ----------------------------------------------------------------------------- bank / components
 SPACES = ("f", "m", "e", "t")
-MATRIX_KEYS = ("prob",) + tuple(f"{k}_{s}" for s in SPACES for k in ("proto", "classmax"))
+MATRIX_KEYS = ("prob",) + tuple(f"{k}_{s}" for s in SPACES for k in ("proto", "classmax", "csls"))
 SCALAR_KEYS = ("msp_u", "mls_u", "energy_u") + tuple(f"{k}_{s}" for s in SPACES for k in ("knn", "knn1", "protou"))
 
 
@@ -169,8 +238,16 @@ def prepare_bank(raw, num_classes, device):
         # prototypes on CPU in float64: CUDA index_add_ uses atomics -> run-to-run bit noise
         protos = torch.zeros(num_classes, feat.shape[1], dtype=torch.float64)
         protos.index_add_(0, label_cpu, feat.double())
+        P = F.normalize(protos, dim=1)
+        # hubness of each class (CSLS): mean cosine of its prototype to frames of the OTHER classes.
+        # Attribution only rewards look-alikes the unseen species does not share with others,
+        # so classes that look like everything (hubs) should rank lower in `similar`.
+        sims = feat.double() @ P.T
+        other = label_cpu.unsqueeze(1) != torch.arange(num_classes).unsqueeze(0)
+        hub = (sims * other).sum(0) / other.sum(0).clamp(min=1)
         bank["feat_" + s] = feat.to(device)
-        bank["proto_" + s] = F.normalize(protos, dim=1).float().to(device)
+        bank["proto_" + s] = P.float().to(device)
+        bank["hub_" + s] = hub.float().to(device)
         bank["spaces"].append(s)
     return bank
 
@@ -203,6 +280,7 @@ def components(logits, feats, bank, k=10, chunk=256):
             add("classmax_" + name, cm)
             ps = q @ bank["proto_" + name].T
             add("proto_" + name, ps)
+            add("csls_" + name, ps - bank["hub_" + name].unsqueeze(0))
             add("protou_" + name, 1 - ps.max(1).values)
     return {key: torch.cat(v) for key, v in out.items()}
 

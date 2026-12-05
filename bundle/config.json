@@ -23,8 +23,8 @@
  "distill_weight": 1.0,
  "aux_hidden": 256,
  "frame_stride": 4,
- "cache_short": 384,
- "cache_quality": 93,
+ "cache_short": 768,
+ "cache_quality": 90,
  "train_hw": [
   320,
   240
@@ -33,11 +33,16 @@
   0.15,
   1.0
  ],
- "eval_short": 288,
+ "closeup_p": 0.5,
+ "closeup_scale": [
+  0.02,
+  0.15
+ ],
+ "eval_short": 384,
  "epochs": 6,
  "samples_per_epoch": 6000,
  "batch_size": 48,
- "lr": 0.0006,
+ "lr": 0.0003,
  "head_lr_mult": 5,
  "weight_decay": 0.02,
  "warmup_frac": 0.05,
@@ -46,18 +51,51 @@
  "drop_path_rate": 0.1,
  "bank_stride": 1,
  "knn_k": 10,
- "time_budget_min": 21,
+ "time_budget_min": 19,
  "decision": {
   "label": {
-   "prob": 1.0
+   "prob": 1.0,
+   "classmax_f": 1.0
   },
   "unknown": {
-   "knn1_f": 1.0,
-   "protou_e": 1.0
+   "msp_u": 1.0,
+   "knn1_m": 1.0
   },
   "similar": {
    "proto_m": 1.0,
    "proto_t": 1.0
   }
- }
+ },
+ "ema_decay": 0.998,
+ "variant": {
+  "source": "final",
+  "alpha": 1.0
+ },
+ "cv_variants": [
+  {
+   "source": "final",
+   "alpha": 1.0
+  },
+  {
+   "source": "ema",
+   "alpha": 1.0
+  },
+  {
+   "source": "ema",
+   "alpha": 0.8
+  }
+ ],
+ "eval_scales": [
+  288,
+  384
+ ],
+ "bank_per_class": 300,
+ "bank_closeups": 2,
+ "bank_closeup_scale": [
+  0.03,
+  0.15
+ ],
+ "bank_seed": 1234,
+ "lp_epochs": 1,
+ "lp_lr": 0.002
 }

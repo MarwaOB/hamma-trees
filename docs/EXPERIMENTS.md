@@ -12,8 +12,8 @@ Validation is our open-set CV (`bundle/src/hamma/cv.py`). Each of 5 splits holds
 | v1 | EfficientNet-B0 (NS-JFT), 12 epochs, full fine-tune, kNN/prototype bank | 0.860 | 0.946 | 0.602 | 0.704 | **0.648** | `acf037ba…eba94` |
 | v3 | freeze stem + blocks 0–4, 6 epochs, **distillation** from DINOv2-S + SigLIP-B/16 (training only), teacher-like `t` feature space | 0.861 | 0.966 | 0.674 | 0.751 | **0.660** | `ac179d5e…a9ef6` |
 | v4 | v3 + **close-up crops** (50% of crops cover 2–15% of the frame), frames cached at 768 px | 0.825 (frames 0.845, **close-ups 0.804**) | 0.910 | 0.622 | 0.678 | **0.696** | `f959162d…9224e` |
-| v5 | ready, **not run yet** (see section 4) | | | | | | |
-| v6 | rolled back: incompatible frozen teacher-bank features cannot be reproduced by `predict.py` | failed | 0.66025 public | | | | |
+| v5 | never run (see section 4) | | | | | | |
+| **final** (`notebooks/final_notebook.ipynb`) | v4 + **LP warm-up** (1 epoch, heads only), lr 3e-4, **multi-scale TTA 288+384**, **class-balanced bank** (300/class) + **2 photo-like close-ups per bank frame**; CV skipped (v4 rules kept). Variants B (288) and C (192+256) rebuilt the bank from the same weights | not run | | | | **0.70739** (variant A, selected) | `643a6c74…c46f` (zip lost, see README) |
 
 The v1 and v3 CV numbers are on full frames only. From v4 on, CV includes close-ups, so the numbers are lower and **not comparable** with v1/v3. Compare v4 with the same-run baseline below.
 
@@ -79,7 +79,7 @@ Conclusions:
 - Weight averaging (EMA/SWAD) helps domain generalisation, including distillation under domain shift (2309.11446).
 - Multi-scale and organ-level plant recognition papers support the close-up crops.
 
-## 4. v5 (in `notebooks/hamma_kaggle.ipynb`, not run yet)
+## 4. v5 (in `notebooks/hamma_kaggle.ipynb`, never run; superseded by the final notebook)
 
 | Setting | v4 | v5 |
 |---|---|---|

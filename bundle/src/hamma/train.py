@@ -19,7 +19,8 @@ from PIL import Image
 from safetensors.torch import save_file
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
-from .common import Net, embed_tta, eval_tensor, get_device, load_config, log, seed_everything, train_transform
+from .common import (Net, closeup_photo, draft_for_short, embed_multi, eval_tensor, get_device, load_config, log,
+                     scales_of, seed_everything, train_transform)
 from .frames import extract_all
 
 
@@ -32,20 +33,28 @@ class FrameDS(Dataset):
 
     def __getitem__(self, i):
         with Image.open(self.paths[i]) as im:
-            x = self.tf(im.convert("RGB"))
+            x = self.tf(im)  # first transform (ZoomCrop) decodes, in JPEG draft mode when possible
         return x, self.labels[i]
 
 
 class EvalDS(Dataset):
-    def __init__(self, paths, short, mean, std):
-        self.paths, self.short, self.mean, self.std = list(paths), short, mean, std
+    """Whole image at one or several short sides (list of tensors). With crop_seeds: a photo-like close-up of it."""
+
+    def __init__(self, paths, shorts, mean, std, crop_seeds=None, crop_scale=(0.03, 0.15)):
+        self.paths, self.mean, self.std = list(paths), mean, std
+        self.shorts = [shorts] if isinstance(shorts, int) else list(shorts)
+        self.crop_seeds, self.crop_scale = crop_seeds, crop_scale
 
     def __len__(self):
         return len(self.paths)
 
     def __getitem__(self, i):
         with Image.open(self.paths[i]) as im:
-            return eval_tensor(im, self.short, self.mean, self.std)
+            if self.crop_seeds is not None:
+                im = closeup_photo(im, np.random.default_rng(int(self.crop_seeds[i])), self.crop_scale)
+            else:
+                im = draft_for_short(im, max(self.shorts))
+            return [eval_tensor(im, s, self.mean, self.std) for s in self.shorts]
 
 
 def _worker_init(_):
@@ -111,6 +120,10 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
     nn.init.zeros_(clf.weight)
     nn.init.zeros_(clf.bias)
     net = net.to(device).to(memory_format=torch.channels_last)
+    # weight-space variants (no extra parameters): pretrained snapshot for WiSE-FT, EMA of the weights
+    pre_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
+    ema_decay = float(cfg.get("ema_decay", 0.0))
+    ema_state = {k: v.detach().clone() for k, v in net.state_dict().items()} if ema_decay > 0 else None
 
     labels = np.asarray(labels)
     videos = np.asarray(videos)
@@ -151,6 +164,49 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
     scaler = torch.amp.GradScaler("cuda", enabled=use_amp)
     crit = nn.CrossEntropyLoss(label_smoothing=cfg["label_smoothing"])
 
+    lp_epochs = float(cfg.get("lp_epochs", 0))
+    if lp_epochs > 0:
+        # LP-FT (Kumar et al. 2022): fit the zero-initialised heads on FROZEN pretrained features first (BN in eval,
+        # no dropout), so the later fine-tuning starts from a good head instead of distorting the features.
+        trainable = [p for p in net.parameters() if p.requires_grad]
+        lp_params = head + (list(net.aux.parameters()) if net.aux is not None else [])
+        for p in trainable:
+            p.requires_grad_(False)
+        for p in lp_params:
+            p.requires_grad_(True)
+        opt_lp = torch.optim.AdamW(lp_params, lr=cfg.get("lp_lr", 2e-3), weight_decay=cfg["weight_decay"])
+        n_lp = max(1, int(lp_epochs * (spe // bs)))
+        sched_lp = torch.optim.lr_scheduler.LambdaLR(
+            opt_lp, lambda s: 0.5 * (1 + math.cos(math.pi * min(s, n_lp) / n_lp)))
+        net.eval()
+        t_lp, done, l_sum, a_sum, n_sum = time.time(), 0, 0.0, 0, 0
+        while done < n_lp:
+            for x, y in dl:
+                x = x.to(device, non_blocking=True).to(memory_format=torch.channels_last)
+                y = y.to(device, non_blocking=True)
+                targets = teachers(x) if teachers else None
+                with torch.autocast(device_type=device.type, dtype=torch.float16, enabled=use_amp):
+                    logits, feats = net(x)
+                loss = crit(logits.float(), y)
+                if targets:
+                    parts = torch.split(feats["t"] * math.sqrt(len(targets)), net.aux_dims, dim=1)
+                    loss = loss + cfg["distill_weight"] * sum(
+                        (1 - (p * t).sum(1)).mean() for p, t in zip(parts, targets)) / len(targets)
+                opt_lp.zero_grad(set_to_none=True)
+                scaler.scale(loss).backward()
+                scaler.step(opt_lp)
+                scaler.update()
+                sched_lp.step()
+                l_sum += loss.item() * len(y)
+                a_sum += (logits.argmax(1) == y).sum().item()
+                n_sum += len(y)
+                done += 1
+                if done >= n_lp:
+                    break
+        for p in trainable:
+            p.requires_grad_(True)
+        log(f"  LP warm-up: {n_lp} steps, loss {l_sum / n_sum:.4f} acc {a_sum / n_sum:.3f} [{time.time() - t_lp:.0f}s]")
+
     step, stop = 0, False
     for ep in range(cfg["epochs"]):
         net.train()
@@ -177,6 +233,14 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
             scaler.update()
             sched.step()
             step += 1
+            if ema_state is not None:
+                d = min(ema_decay, (1 + step) / (10 + step))
+                with torch.no_grad():
+                    for k, v in net.state_dict().items():
+                        if v.dtype.is_floating_point:
+                            ema_state[k].mul_(d).add_(v.detach(), alpha=1 - d)
+                        else:
+                            ema_state[k].copy_(v)
             tl += loss.item() * len(y)
             tc += (logits.argmax(1) == y).sum().item()
             tn += len(y)
@@ -191,34 +255,95 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
             log(f"  !! time budget reached at step {step}/{total}, stopping early")
             break
     net.eval()
+    net.final_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
+    net.ema_state = ema_state
+    net.pre_state = pre_state
     del teachers
     if use_amp:
         torch.cuda.empty_cache()
     return net, mean, std
 
 
+def variant_name(v):
+    return v["source"] + ("" if float(v.get("alpha", 1.0)) == 1.0 else f"_wise{float(v['alpha']):g}")
+
+
 @torch.no_grad()
-def embed_paths(net, paths, short, mean, std, device, bs=64):
-    """Embeds same-sized images with TTA. Returns logits and dict of features (CPU float)."""
+def apply_variant(net, variant):
+    """Loads final or EMA weights, optionally blended toward the pretrained backbone (WiSE-FT):
+    backbone = alpha * trained + (1 - alpha) * pretrained. The new classifier and the distillation head
+    have no pretrained counterpart and are kept as trained."""
+    src = variant.get("source", "final")
+    base = net.ema_state if src == "ema" else net.final_state
+    if base is None:
+        raise ValueError(f"variant {variant} needs ema_decay > 0")
+    alpha = float(variant.get("alpha", 1.0))
+    cls = "m." + net.m.pretrained_cfg.get("classifier", "classifier")
+    new = {}
+    for k, v in base.items():
+        if alpha != 1.0 and k.startswith("m.") and not k.startswith(cls) and v.dtype.is_floating_point:
+            new[k] = alpha * v + (1 - alpha) * net.pre_state[k]
+        else:
+            new[k] = v
+    net.load_state_dict(new)
+    net.eval()
+    return net
+
+
+@torch.no_grad()
+def embed_paths(net, paths, shorts, mean, std, device, bs=64, crop_seeds=None, crop_scale=(0.03, 0.15)):
+    """Embeds same-sized images with flip-TTA at one or several scales. Returns logits and dict of features (CPU)."""
     nw = num_workers()
-    dl = DataLoader(EvalDS(paths, short, mean, std), batch_size=bs, num_workers=nw, shuffle=False)
+    dl = DataLoader(EvalDS(paths, shorts, mean, std, crop_seeds, crop_scale), batch_size=bs, num_workers=nw,
+                    shuffle=False)
     L, Fs = [], {}
     net.eval()
-    for x in dl:
-        lo, fe = embed_tta(net, x.to(device).to(memory_format=torch.channels_last))
+    for xs in dl:
+        lo, fe = embed_multi(net, [x.to(device).to(memory_format=torch.channels_last) for x in xs])
         L.append(lo.cpu())
         for k, v in fe.items():
             Fs.setdefault(k, []).append(v.cpu())
     return torch.cat(L), {k: torch.cat(v) for k, v in Fs.items()}
 
 
+def select_bank_rows(labels, videos, per_class):
+    """Deterministic class- and video-balanced subset of frame indices: no class owns a bigger bank than another,
+    so best-match (classmax) and kNN scores stop favouring classes with more frames."""
+    labels, videos = np.asarray(labels), np.asarray(videos)
+    keep = []
+    for c in np.unique(labels):
+        vids = np.unique(videos[labels == c])
+        q = max(1, per_class // len(vids))
+        for v in vids:
+            idx = np.flatnonzero((labels == c) & (videos == v))
+            keep += idx[np.linspace(0, len(idx) - 1, min(q, len(idx))).astype(int)].tolist()
+    return np.array(sorted(set(keep)), dtype=np.int64)
+
+
 def build_bank(net, paths, labels, videos, cfg, mean, std, device):
-    _, feats = embed_paths(net, paths, cfg["eval_short"], mean, std, device)
-    vid_codes = {v: i for i, v in enumerate(sorted(set(videos)))}
+    """Bank = full frames + `bank_closeups` photo-like close-ups per frame (test photos are close-ups, so the bank
+    must contain the same kind of images), all embedded with the same multi-scale TTA as the test photos."""
+    paths, labels, videos = list(paths), np.asarray(labels), np.asarray(videos)
+    if cfg.get("bank_per_class"):
+        sel = select_bank_rows(labels, videos, int(cfg["bank_per_class"]))
+        paths, labels, videos = [paths[i] for i in sel], labels[sel], videos[sel]
+    shorts = scales_of(cfg)
+    _, feats = embed_paths(net, paths, shorts, mean, std, device)
+    parts, kinds = [feats], [np.zeros(len(paths), dtype=np.int64)]
+    for k in range(int(cfg.get("bank_closeups", 0))):
+        seeds = np.arange(len(paths)) + 1_000_003 * (k + 1) + int(cfg.get("bank_seed", 1234))
+        _, f = embed_paths(net, paths, shorts, mean, std, device, crop_seeds=seeds,
+                           crop_scale=tuple(cfg.get("bank_closeup_scale", (0.03, 0.15))))
+        parts.append(f)
+        kinds.append(np.ones(len(paths), dtype=np.int64))
+    feats = {k: torch.cat([p[k] for p in parts]) for k in feats}
+    labels, videos = np.tile(labels, len(parts)), np.tile(videos, len(parts))
+    vid_codes = {v: i for i, v in enumerate(sorted(set(videos.tolist())))}
     return {
         **{"feat_" + k: v.half().contiguous() for k, v in feats.items()},
-        "label": torch.as_tensor(np.asarray(labels), dtype=torch.int64),
-        "video": torch.as_tensor([vid_codes[v] for v in videos], dtype=torch.int64),
+        "label": torch.as_tensor(labels, dtype=torch.int64),
+        "video": torch.as_tensor([vid_codes[v] for v in videos.tolist()], dtype=torch.int64),
+        "kind": torch.as_tensor(np.concatenate(kinds), dtype=torch.int64),
     }
 
 
@@ -265,7 +390,10 @@ def main():
         net, mean, std = train_model(frames.path, frames.label, frames.video_id, 10, cfg, a.base,
                                      a.seed, device, deadline=deadline)
         log(f"trained at {time.time() - t0:.0f}s")
-        bank_df = frames.iloc[::cfg["bank_stride"]]
+        variant = cfg.get("variant", {"source": "final", "alpha": 1.0})
+        apply_variant(net, variant)
+        log(f"weights variant: {variant_name(variant)}")
+        bank_df = frames if cfg.get("bank_per_class") else frames.iloc[::cfg["bank_stride"]]
         bank = build_bank(net, bank_df.path.tolist(), bank_df.label.tolist(), bank_df.video_id.tolist(),
                           cfg, mean, std, device)
         save_weights(net, bank, mean, std, cfg, list(range(10)), a.out)
