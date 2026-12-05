@@ -28,7 +28,7 @@ What we can provide, and how each item can be checked:
 |---|---|---|
 | Exact code of the bundle | **exact**: the notebook builds it from commit `744bfd5` of this repo + `reconstruction/patch_v6.py`. The patch is byte-identical to the cell in the notebook. | `bundle/` |
 | Exact configuration and decision rules | **exact** | `bundle/config.json` |
-| Pretrained files | **exact**: pinned revisions + SHA-256 (also printed in the notebook output) | `bundle/base/SOURCE.txt`, `tools/fetch_base.py` |
+| Pretrained files | **exact**: pinned revisions + SHA-256, identical to the notebook output | `bundle/base/SOURCE.txt`, `tools/fetch_base_pinned.py` |
 | Proof of the original SHA-256 and the run | notebook saved with all its outputs (training log, timings, reproducibility checks, SHA-256 of each variant) | `notebooks/final_notebook.ipynb` |
 | Submitted predictions | **exact** (the file that was submitted) | `submission/submission.csv` |
 | Trained weights | **retrained** with the same code, seed and data by `notebooks/final_rerun.ipynb` (variant A only). This bundle has a **new** SHA-256, given in `RERUN_SHA256.txt` on the Drive. | Drive: `bundle_rerun_A_288_384.zip` |
@@ -61,7 +61,8 @@ bundle/
 reconstruction/patch_v6.py   # the patch the notebook applies to commit 744bfd5 (gives bundle/)
 notebooks/final_notebook.ipynb  # the Kaggle notebook that produced the submission, with outputs
 notebooks/final_rerun.ipynb     # the same notebook, variant A only, used for the rerun bundle
-tools/fetch_base.py      # downloads base/*.safetensors at the pinned revisions and checks SHA-256
+tools/fetch_base_pinned.py  # downloads base/*.safetensors from the pinned URLs in SOURCE.txt and checks SHA-256
+tools/fetch_base.py      # what the notebook ran: downloads the latest revisions and rewrites SOURCE.txt
 docs/                    # challenge notes and the full experiment log
 submission/submission.csv
 ```
@@ -74,7 +75,7 @@ submission/submission.csv
 
 ```bash
 cd bundle
-python ../tools/fetch_base.py .          # once: base/*.safetensors (already inside the Drive zip)
+python ../tools/fetch_base_pinned.py .   # once: base/*.safetensors (already inside the Drive zip)
 
 # training: writes weights/model.safetensors + weights/feature_bank.safetensors
 DATA_DIR=/path/to/kaggle_dataset OUT_DIR=$PWD/weights SEED=0 bash train.sh
@@ -91,7 +92,10 @@ To rebuild `bundle/` from scratch, exactly as the notebook does:
 ```bash
 git clone https://github.com/MarwaOB/hamma-trees.git && cd hamma-trees && git checkout 744bfd5
 python /path/to/reconstruction/patch_v6.py bundle   # "v6 patch applied: 19 edits + rebank.py + config"
+python /path/to/tools/fetch_base_pinned.py bundle
 ```
+
+Commit `744bfd5` stores an older `base/SOURCE.txt` that lists only the student. In the notebook, `fetch_base.py` rewrote it with all three models, at the revisions shown in its output. `bundle/base/SOURCE.txt` here is that rewritten file, which is what the ZIP contained.
 
 On Kaggle, `notebooks/final_notebook.ipynb` runs everything end to end: code, pretrained files, train, predict, the checks and the ZIP + SHA-256. Use a T4 GPU with Internet on.
 
