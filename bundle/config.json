@@ -23,8 +23,8 @@
  "distill_weight": 1.0,
  "aux_hidden": 256,
  "frame_stride": 4,
- "cache_short": 768,
- "cache_quality": 90,
+ "cache_short": 384,
+ "cache_quality": 93,
  "train_hw": [
   320,
   240
@@ -33,13 +33,8 @@
   0.15,
   1.0
  ],
- "closeup_p": 0.7,
- "closeup_scale": [
-  0.01,
-  0.15
- ],
- "eval_short": 384,
- "epochs": 8,
+ "eval_short": 288,
+ "epochs": 6,
  "samples_per_epoch": 6000,
  "batch_size": 48,
  "lr": 0.0006,
@@ -54,35 +49,15 @@
  "time_budget_min": 21,
  "decision": {
   "label": {
-   "prob": 1.0,
-   "classmax_f": 1.0
+   "prob": 1.0
   },
   "unknown": {
-   "msp_u": 1.0,
-   "knn1_m": 1.0
+   "knn1_f": 1.0,
+   "protou_e": 1.0
   },
   "similar": {
    "proto_m": 1.0,
    "proto_t": 1.0
   }
- },
- "ema_decay": 0.998,
- "variant": {
-  "source": "final",
-  "alpha": 1.0
- },
- "cv_variants": [
-  {
-   "source": "final",
-   "alpha": 1.0
-  },
-  {
-   "source": "ema",
-   "alpha": 1.0
-  },
-  {
-   "source": "ema",
-   "alpha": 0.8
-  }
- ]
+ }
 }

@@ -19,7 +19,7 @@ from PIL import Image
 from safetensors.torch import save_file
 from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 
-from .common import Net, draft_for_short, embed_tta, eval_tensor, get_device, load_config, log, seed_everything, train_transform
+from .common import Net, embed_tta, eval_tensor, get_device, load_config, log, seed_everything, train_transform
 from .frames import extract_all
 
 
@@ -32,7 +32,7 @@ class FrameDS(Dataset):
 
     def __getitem__(self, i):
         with Image.open(self.paths[i]) as im:
-            x = self.tf(im)  # first transform (ZoomCrop) decodes, in JPEG draft mode when possible
+            x = self.tf(im.convert("RGB"))
         return x, self.labels[i]
 
 
@@ -45,7 +45,7 @@ class EvalDS(Dataset):
 
     def __getitem__(self, i):
         with Image.open(self.paths[i]) as im:
-            return eval_tensor(draft_for_short(im, self.short), self.short, self.mean, self.std)
+            return eval_tensor(im, self.short, self.mean, self.std)
 
 
 def _worker_init(_):
@@ -111,10 +111,6 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
     nn.init.zeros_(clf.weight)
     nn.init.zeros_(clf.bias)
     net = net.to(device).to(memory_format=torch.channels_last)
-    # weight-space variants (no extra parameters): pretrained snapshot for WiSE-FT, EMA of the weights
-    pre_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
-    ema_decay = float(cfg.get("ema_decay", 0.0))
-    ema_state = {k: v.detach().clone() for k, v in net.state_dict().items()} if ema_decay > 0 else None
 
     labels = np.asarray(labels)
     videos = np.asarray(videos)
@@ -181,14 +177,6 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
             scaler.update()
             sched.step()
             step += 1
-            if ema_state is not None:
-                d = min(ema_decay, (1 + step) / (10 + step))
-                with torch.no_grad():
-                    for k, v in net.state_dict().items():
-                        if v.dtype.is_floating_point:
-                            ema_state[k].mul_(d).add_(v.detach(), alpha=1 - d)
-                        else:
-                            ema_state[k].copy_(v)
             tl += loss.item() * len(y)
             tc += (logits.argmax(1) == y).sum().item()
             tn += len(y)
@@ -203,39 +191,10 @@ def train_model(paths, labels, videos, num_classes, cfg, base_dir, seed, device,
             log(f"  !! time budget reached at step {step}/{total}, stopping early")
             break
     net.eval()
-    net.final_state = {k: v.detach().clone() for k, v in net.state_dict().items()}
-    net.ema_state = ema_state
-    net.pre_state = pre_state
     del teachers
     if use_amp:
         torch.cuda.empty_cache()
     return net, mean, std
-
-
-def variant_name(v):
-    return v["source"] + ("" if float(v.get("alpha", 1.0)) == 1.0 else f"_wise{float(v['alpha']):g}")
-
-
-@torch.no_grad()
-def apply_variant(net, variant):
-    """Loads final or EMA weights, optionally blended toward the pretrained backbone (WiSE-FT):
-    backbone = alpha * trained + (1 - alpha) * pretrained. The new classifier and the distillation head
-    have no pretrained counterpart and are kept as trained."""
-    src = variant.get("source", "final")
-    base = net.ema_state if src == "ema" else net.final_state
-    if base is None:
-        raise ValueError(f"variant {variant} needs ema_decay > 0")
-    alpha = float(variant.get("alpha", 1.0))
-    cls = "m." + net.m.pretrained_cfg.get("classifier", "classifier")
-    new = {}
-    for k, v in base.items():
-        if alpha != 1.0 and k.startswith("m.") and not k.startswith(cls) and v.dtype.is_floating_point:
-            new[k] = alpha * v + (1 - alpha) * net.pre_state[k]
-        else:
-            new[k] = v
-    net.load_state_dict(new)
-    net.eval()
-    return net
 
 
 @torch.no_grad()
@@ -306,9 +265,6 @@ def main():
         net, mean, std = train_model(frames.path, frames.label, frames.video_id, 10, cfg, a.base,
                                      a.seed, device, deadline=deadline)
         log(f"trained at {time.time() - t0:.0f}s")
-        variant = cfg.get("variant", {"source": "final", "alpha": 1.0})
-        apply_variant(net, variant)
-        log(f"weights variant: {variant_name(variant)}")
         bank_df = frames.iloc[::cfg["bank_stride"]]
         bank = build_bank(net, bank_df.path.tolist(), bank_df.label.tolist(), bank_df.video_id.tolist(),
                           cfg, mean, std, device)

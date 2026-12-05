@@ -13,6 +13,7 @@ Validation is our open-set CV (`bundle/src/hamma/cv.py`). Each of 5 splits holds
 | v3 | freeze stem + blocks 0–4, 6 epochs, **distillation** from DINOv2-S + SigLIP-B/16 (training only), teacher-like `t` feature space | 0.861 | 0.966 | 0.674 | 0.751 | **0.660** | `ac179d5e…a9ef6` |
 | v4 | v3 + **close-up crops** (50% of crops cover 2–15% of the frame), frames cached at 768 px | 0.825 (frames 0.845, **close-ups 0.804**) | 0.910 | 0.622 | 0.678 | **0.696** | `f959162d…9224e` |
 | v5 | ready, **not run yet** (see section 4) | | | | | | |
+| v6 | rolled back: incompatible frozen teacher-bank features cannot be reproduced by `predict.py` | failed | 0.66025 public | | | | |
 
 The v1 and v3 CV numbers are on full frames only. From v4 on, CV includes close-ups, so the numbers are lower and **not comparable** with v1/v3. Compare v4 with the same-run baseline below.
 
