@@ -1,0 +1,4 @@
+tf_efficientnet_b0.ns_jft_in1k.safetensors
+  source: Hugging Face repo timm/tf_efficientnet_b0.ns_jft_in1k, file model.safetensors (renamed), revision 625afb926af7ee851c12bdfef4520d7b2ba679d5
+  url: https://huggingface.co/timm/tf_efficientnet_b0.ns_jft_in1k/resolve/625afb926af7ee851c12bdfef4520d7b2ba679d5/model.safetensors
+  sha256: ca6fd4de70b4777557e7deca534935b5db289946d55c98c0b589c9c399771510

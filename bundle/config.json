@@ -1,0 +1,88 @@
+{
+ "arch": "tf_efficientnet_b0.ns_jft_in1k",
+ "base_file": "tf_efficientnet_b0.ns_jft_in1k.safetensors",
+ "feature_hooks": {
+  "m": "blocks",
+  "e": "blocks.4"
+ },
+ "freeze_blocks": 5,
+ "teachers": [
+  {
+   "arch": "vit_small_patch14_dinov2.lvd142m",
+   "file": "vit_small_patch14_dinov2.lvd142m.safetensors",
+   "kwargs": {
+    "img_size": 224
+   }
+  },
+  {
+   "arch": "vit_base_patch16_siglip_224.webli",
+   "file": "vit_base_patch16_siglip_224.webli.safetensors",
+   "kwargs": {}
+  }
+ ],
+ "distill_weight": 1.0,
+ "aux_hidden": 256,
+ "frame_stride": 4,
+ "cache_short": 768,
+ "cache_quality": 90,
+ "train_hw": [
+  320,
+  240
+ ],
+ "crop_scale": [
+  0.15,
+  1.0
+ ],
+ "closeup_p": 0.7,
+ "closeup_scale": [
+  0.01,
+  0.15
+ ],
+ "eval_short": 384,
+ "epochs": 8,
+ "samples_per_epoch": 6000,
+ "batch_size": 48,
+ "lr": 0.0006,
+ "head_lr_mult": 5,
+ "weight_decay": 0.02,
+ "warmup_frac": 0.05,
+ "label_smoothing": 0.1,
+ "drop_rate": 0.3,
+ "drop_path_rate": 0.1,
+ "bank_stride": 1,
+ "knn_k": 10,
+ "time_budget_min": 21,
+ "decision": {
+  "label": {
+   "prob": 1.0,
+   "classmax_f": 1.0
+  },
+  "unknown": {
+   "msp_u": 1.0,
+   "knn1_m": 1.0
+  },
+  "similar": {
+   "proto_m": 1.0,
+   "proto_t": 1.0
+  }
+ },
+ "ema_decay": 0.998,
+ "variant": {
+  "source": "final",
+  "alpha": 1.0
+ },
+ "cv_variants": [
+  {
+   "source": "final",
+   "alpha": 1.0
+  },
+  {
+   "source": "ema",
+   "alpha": 1.0
+  },
+  {
+   "source": "ema",
+   "alpha": 0.8
+  }
+ ]
+}

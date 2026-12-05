@@ -1,0 +1,11 @@
+# data and large files never go to git
+data/
+results/
+scratch/
+bundle/weights/
+*.safetensors
+*.zip
+*.npz
+*.npy
+__pycache__/
+*.pyc
